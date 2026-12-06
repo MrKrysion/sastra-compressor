@@ -9,6 +9,13 @@
 //!   window sits exactly over the interface's maximise button and answers for
 //!   it. The interface draws the button; this reports hover and press to it.
 //! - **The system menu.** Right-clicking the bar should open it, as on any window.
+//! - **The top edge.** A frameless window with a shadow resizes from its sides and
+//!   bottom through the shadow, but its top needs a strip inside the window. Tauri's
+//!   own strip is a window as large as the page, cut down to its edges with a region
+//!   and drawn through a GDI surface, and keeping it composed over the webview makes
+//!   every animation stutter while the window isn't maximised. So it's hidden, and a
+//!   strip like the maximise button (layered, nothing to draw) covers only the top
+//!   edge instead.
 //!
 //! The interface says where its button is in CSS pixels, measured from the
 //! window's right edge. The window keeps it there at every size and scale, without
@@ -24,6 +31,9 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "SastraMaximiseButton";
+const EDGE_CLASS: &str = "SastraTopEdge";
+/// Tauri's resize strip (`tauri-runtime-wry`, `undecorated_resizing.rs`).
+const TAURI_EDGE_CLASS: &str = "TAURI_DRAG_RESIZE_BORDERS";
 const SUBCLASS_ID: usize = 0x5A57;
 /// Not in every header: sent when a click would pass through to a non-client area.
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
@@ -32,6 +42,7 @@ const WM_NCMOUSELEAVE: u32 = 0x02A2;
 static NOTIFY: OnceLock<Box<dyn Fn(FrameState) + Send + Sync>> = OnceLock::new();
 static PARENT: AtomicIsize = AtomicIsize::new(0);
 static BUTTON: AtomicIsize = AtomicIsize::new(0);
+static EDGE: AtomicIsize = AtomicIsize::new(0);
 // Where the interface's maximise button is, in CSS pixels.
 static RIGHT: AtomicU32 = AtomicU32::new(0);
 static WIDTH: AtomicU32 = AtomicU32::new(0);
@@ -72,22 +83,31 @@ pub fn attach(hwnd: isize, notify: Box<dyn Fn(FrameState) + Send + Sync>) {
     let _ = NOTIFY.set(notify);
     PARENT.store(hwnd, Ordering::Relaxed);
     let parent = hwnd as HWND;
-    let class = wide(CLASS);
-    // SAFETY: called once on the main thread with the app's own window. The class name
-    // outlives RegisterClassExW and CreateWindowExW, which copy what they need.
+    BUTTON.store(invisible_child(parent, CLASS, Some(button_proc)) as isize, Ordering::Relaxed);
+    EDGE.store(invisible_child(parent, EDGE_CLASS, Some(edge_proc)) as isize, Ordering::Relaxed);
+    // SAFETY: called once on the main thread with the app's own window.
+    unsafe { SetWindowSubclass(parent, Some(parent_proc), SUBCLASS_ID, 0) };
+    place_button();
+}
+
+/// A child window that only answers hit-tests: layered with no bitmap, so there is
+/// nothing to draw and the webview shows through. Null if Windows refused it.
+fn invisible_child(parent: HWND, name: &str, proc: WNDPROC) -> HWND {
+    let class = wide(name);
+    // SAFETY: on the main thread with the app's own window. The class name outlives
+    // RegisterClassExW and CreateWindowExW, which copy what they need.
     unsafe {
         let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
         let info = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(button_proc),
+            lpfnWndProc: proc,
             hInstance: instance,
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             lpszClassName: class.as_ptr(),
             ..std::mem::zeroed()
         };
         RegisterClassExW(&info);
-        // Layered with no bitmap: there is nothing to draw, so the webview shows through.
-        let button = CreateWindowExW(
+        let child = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP,
             class.as_ptr(),
             std::ptr::null(),
@@ -101,13 +121,11 @@ pub fn attach(hwnd: isize, notify: Box<dyn Fn(FrameState) + Send + Sync>) {
             instance,
             std::ptr::null(),
         );
-        if !button.is_null() {
-            SetLayeredWindowAttributes(button, 0, 255, LWA_ALPHA);
-            BUTTON.store(button as isize, Ordering::Relaxed);
+        if !child.is_null() {
+            SetLayeredWindowAttributes(child, 0, 255, LWA_ALPHA);
         }
-        SetWindowSubclass(parent, Some(parent_proc), SUBCLASS_ID, 0);
+        child
     }
-    place_button();
 }
 
 /// The interface reports where its maximise button is, from the window's right edge.
@@ -119,8 +137,10 @@ pub fn set_button(right: f64, width: f64, height: f64) {
     place_button();
 }
 
-/// Keeps the invisible button over the drawn one, above the webview.
+/// Keeps the invisible button over the drawn one and the top edge along the top, both
+/// above the webview.
 fn place_button() {
+    place_edge();
     let button = BUTTON.load(Ordering::Relaxed) as HWND;
     if button.is_null() {
         return;
@@ -142,6 +162,51 @@ fn place_button() {
         let top = if IsZoomed(parent) != 0 { 0 } else { GetSystemMetricsForDpi(SM_CYFRAME, dpi as u32) };
         let x = client.right - scale(RIGHT.load(Ordering::Relaxed)) - width;
         SetWindowPos(button, HWND_TOP, x, top, width, (height - top).max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING);
+    }
+}
+
+/// The top edge runs the window's width, as tall as a resize border, and goes away when
+/// maximised. Tauri's strip is hidden here every time: Tauri adds it again if the window
+/// is made resizable again, and it never shows a hidden one itself.
+fn place_edge() {
+    let parent = parent();
+    let tauri_class = wide(TAURI_EDGE_CLASS);
+    // SAFETY: handles belonging to this app, or null; these calls fail harmlessly if one is gone.
+    unsafe {
+        let tauri = FindWindowExW(parent, std::ptr::null_mut(), tauri_class.as_ptr(), std::ptr::null());
+        if !tauri.is_null() {
+            ShowWindow(tauri, SW_HIDE);
+        }
+        let edge = EDGE.load(Ordering::Relaxed) as HWND;
+        if edge.is_null() {
+            return;
+        }
+        let resizable = GetWindowLongPtrW(parent, GWL_STYLE) as u32 & WS_SIZEBOX != 0;
+        if IsZoomed(parent) != 0 || !resizable {
+            ShowWindow(edge, SW_HIDE);
+            return;
+        }
+        let dpi = GetDpiForWindow(parent).max(96);
+        let mut client: RECT = std::mem::zeroed();
+        GetClientRect(parent, &mut client);
+        let height = GetSystemMetricsForDpi(SM_CYFRAME, dpi);
+        SetWindowPos(edge, HWND_TOP, 0, 0, client.right, height, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING);
+    }
+}
+
+/// Which part of the top edge a point in screen pixels is on: the corners resize two ways.
+unsafe fn edge_hit(edge: HWND, lparam: LPARAM) -> u32 {
+    let x = (lparam & 0xFFFF) as u16 as i16 as i32;
+    let mut rect: RECT = std::mem::zeroed();
+    GetWindowRect(edge, &mut rect);
+    let dpi = GetDpiForWindow(edge).max(96);
+    let corner = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    if x < rect.left + corner {
+        HTTOPLEFT
+    } else if x >= rect.right - corner {
+        HTTOPRIGHT
+    } else {
+        HTTOP
     }
 }
 
@@ -254,6 +319,25 @@ unsafe extern "system" fn button_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             0
         }
         WM_NCRBUTTONDOWN => 0,
+        WM_NCRBUTTONUP => {
+            show_system_menu(false);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn edge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        // The resize cursors come from this, through WM_SETCURSOR's default handling.
+        WM_NCHITTEST => edge_hit(hwnd, lparam) as LRESULT,
+        // Resizing belongs to the app's window: handed over with the same edge and point,
+        // so the system's own sizing loop runs as from a real frame (and a double-click on
+        // the top edge stretches the window to the screen's height).
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            PostMessageW(parent(), msg, wparam, lparam);
+            0
+        }
         WM_NCRBUTTONUP => {
             show_system_menu(false);
             0
