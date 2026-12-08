@@ -20,10 +20,13 @@
 //! The interface says where its button is in CSS pixels, measured from the
 //! window's right edge. The window keeps it there at every size and scale, without
 //! waiting for the interface, so the target never lags behind a resize.
+//!
+//! Each attached window has its own `Frame`, found from its handle; the child
+//! windows' procedures find theirs through their parent.
 
 use crate::FrameState;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT};
@@ -38,38 +41,65 @@ const SUBCLASS_ID: usize = 0x5A57;
 /// Not in every header: sent when a click would pass through to a non-client area.
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
 
-/// Tells the interface what changed; set once by `attach`.
-static NOTIFY: OnceLock<Box<dyn Fn(FrameState) + Send + Sync>> = OnceLock::new();
-static PARENT: AtomicIsize = AtomicIsize::new(0);
-static BUTTON: AtomicIsize = AtomicIsize::new(0);
-static EDGE: AtomicIsize = AtomicIsize::new(0);
-// Where the interface's maximise button is, in CSS pixels.
-static RIGHT: AtomicU32 = AtomicU32::new(0);
-static WIDTH: AtomicU32 = AtomicU32::new(0);
-static HEIGHT: AtomicU32 = AtomicU32::new(0);
-static ACTIVE: AtomicBool = AtomicBool::new(true);
-static HOVER: AtomicBool = AtomicBool::new(false);
-static PRESSED: AtomicBool = AtomicBool::new(false);
-static TRACKING: AtomicBool = AtomicBool::new(false);
+/// One attached window: its handles, where the interface's maximise button is (in CSS
+/// pixels), and what the bar draws.
+struct Frame {
+    parent: isize,
+    /// Tells the window's interface what changed.
+    notify: Box<dyn Fn(FrameState) + Send + Sync>,
+    button: AtomicIsize,
+    edge: AtomicIsize,
+    right: AtomicU32,
+    width: AtomicU32,
+    height: AtomicU32,
+    active: AtomicBool,
+    hover: AtomicBool,
+    pressed: AtomicBool,
+    tracking: AtomicBool,
+}
 
-pub fn state() -> FrameState {
-    let parent = parent();
-    FrameState {
-        // SAFETY: IsZoomed accepts any handle, and returns false for an invalid one.
-        maximized: unsafe { IsZoomed(parent) } != 0,
-        active: ACTIVE.load(Ordering::Relaxed),
-        hover: HOVER.load(Ordering::Relaxed),
-        pressed: PRESSED.load(Ordering::Relaxed),
+/// The attached windows. Looked up and released before any call into Windows, which
+/// can send messages back to the procedures below.
+static FRAMES: Mutex<Vec<Arc<Frame>>> = Mutex::new(Vec::new());
+
+fn frame_of(parent: HWND) -> Option<Arc<Frame>> {
+    let frames = FRAMES.lock().unwrap_or_else(|e| e.into_inner());
+    frames.iter().find(|f| f.parent == parent as isize).cloned()
+}
+
+/// The frame of the button or edge child window `child`.
+fn frame_of_child(child: HWND) -> Option<Arc<Frame>> {
+    // SAFETY: GetParent accepts any handle, and returns null for an invalid one.
+    frame_of(unsafe { GetParent(child) })
+}
+
+impl Frame {
+    fn parent(&self) -> HWND {
+        self.parent as HWND
+    }
+
+    fn state(&self) -> FrameState {
+        FrameState {
+            // SAFETY: IsZoomed accepts any handle, and returns false for an invalid one.
+            maximized: unsafe { IsZoomed(self.parent()) } != 0,
+            active: self.active.load(Ordering::Relaxed),
+            hover: self.hover.load(Ordering::Relaxed),
+            pressed: self.pressed.load(Ordering::Relaxed),
+        }
+    }
+
+    fn tell_interface(&self) {
+        (self.notify)(self.state());
     }
 }
 
-fn parent() -> HWND {
-    PARENT.load(Ordering::Relaxed) as HWND
-}
-
-fn tell_interface() {
-    if let Some(notify) = NOTIFY.get() {
-        notify(state());
+/// How the window looks right now; for a window that isn't attached, only `maximized`
+/// is real.
+pub fn state(hwnd: isize) -> FrameState {
+    match frame_of(hwnd as HWND) {
+        Some(frame) => frame.state(),
+        // SAFETY: IsZoomed accepts any handle, and returns false for an invalid one.
+        None => FrameState { maximized: unsafe { IsZoomed(hwnd as HWND) } != 0, active: true, hover: false, pressed: false },
     }
 }
 
@@ -77,17 +107,33 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// Sets up the main window. If this fails, the title bar still works: the interface's
+/// Sets up a window, once. If this fails, the title bar still works: the interface's
 /// own button handles clicks, and only the snap layouts on hover are missing.
 pub fn attach(hwnd: isize, notify: Box<dyn Fn(FrameState) + Send + Sync>) {
-    let _ = NOTIFY.set(notify);
-    PARENT.store(hwnd, Ordering::Relaxed);
     let parent = hwnd as HWND;
-    BUTTON.store(invisible_child(parent, CLASS, Some(button_proc)) as isize, Ordering::Relaxed);
-    EDGE.store(invisible_child(parent, EDGE_CLASS, Some(edge_proc)) as isize, Ordering::Relaxed);
-    // SAFETY: called once on the main thread with the app's own window.
+    if frame_of(parent).is_some() {
+        return;
+    }
+    let frame = Arc::new(Frame {
+        parent: hwnd,
+        notify,
+        button: AtomicIsize::new(0),
+        edge: AtomicIsize::new(0),
+        right: AtomicU32::new(0),
+        width: AtomicU32::new(0),
+        height: AtomicU32::new(0),
+        active: AtomicBool::new(true),
+        hover: AtomicBool::new(false),
+        pressed: AtomicBool::new(false),
+        tracking: AtomicBool::new(false),
+    });
+    // In the list before the children exist, so their procedures find it from the start.
+    FRAMES.lock().unwrap_or_else(|e| e.into_inner()).push(frame.clone());
+    frame.button.store(invisible_child(parent, CLASS, Some(button_proc)) as isize, Ordering::Relaxed);
+    frame.edge.store(invisible_child(parent, EDGE_CLASS, Some(edge_proc)) as isize, Ordering::Relaxed);
+    // SAFETY: called on the main thread with the app's own window.
     unsafe { SetWindowSubclass(parent, Some(parent_proc), SUBCLASS_ID, 0) };
-    place_button();
+    place_button(&frame);
 }
 
 /// A child window that only answers hit-tests: layered with no bitmap, so there is
@@ -95,7 +141,8 @@ pub fn attach(hwnd: isize, notify: Box<dyn Fn(FrameState) + Send + Sync>) {
 fn invisible_child(parent: HWND, name: &str, proc: WNDPROC) -> HWND {
     let class = wide(name);
     // SAFETY: on the main thread with the app's own window. The class name outlives
-    // RegisterClassExW and CreateWindowExW, which copy what they need.
+    // RegisterClassExW and CreateWindowExW, which copy what they need. Registering a
+    // class again, for a second window, fails harmlessly: the first one is used.
     unsafe {
         let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
         let info = WNDCLASSEXW {
@@ -129,28 +176,29 @@ fn invisible_child(parent: HWND, name: &str, proc: WNDPROC) -> HWND {
 }
 
 /// The interface reports where its maximise button is, from the window's right edge.
-pub fn set_button(right: f64, width: f64, height: f64) {
+pub fn set_button(hwnd: isize, right: f64, width: f64, height: f64) {
+    let Some(frame) = frame_of(hwnd as HWND) else { return };
     let clean = |v: f64| if v.is_finite() { v.clamp(0.0, 4096.0).round() as u32 } else { 0 };
-    RIGHT.store(clean(right), Ordering::Relaxed);
-    WIDTH.store(clean(width), Ordering::Relaxed);
-    HEIGHT.store(clean(height), Ordering::Relaxed);
-    place_button();
+    frame.right.store(clean(right), Ordering::Relaxed);
+    frame.width.store(clean(width), Ordering::Relaxed);
+    frame.height.store(clean(height), Ordering::Relaxed);
+    place_button(&frame);
 }
 
 /// Keeps the invisible button over the drawn one and the top edge along the top, both
 /// above the webview.
-fn place_button() {
-    place_edge();
-    let button = BUTTON.load(Ordering::Relaxed) as HWND;
+fn place_button(frame: &Frame) {
+    place_edge(frame);
+    let button = frame.button.load(Ordering::Relaxed) as HWND;
     if button.is_null() {
         return;
     }
-    let parent = parent();
+    let parent = frame.parent();
     // SAFETY: both handles belong to this app; these calls fail harmlessly if either is gone.
     unsafe {
         let dpi = GetDpiForWindow(parent).max(96) as i64;
         let scale = |css: u32| ((css as i64 * dpi + 95) / 96) as i32;
-        let (width, height) = (scale(WIDTH.load(Ordering::Relaxed)), scale(HEIGHT.load(Ordering::Relaxed)));
+        let (width, height) = (scale(frame.width.load(Ordering::Relaxed)), scale(frame.height.load(Ordering::Relaxed)));
         if width == 0 || height == 0 {
             ShowWindow(button, SW_HIDE);
             return;
@@ -160,7 +208,7 @@ fn place_button() {
         // The top few pixels resize the window, as on a normal title bar, except when
         // maximised, where the very top of the screen should still hit the button.
         let top = if IsZoomed(parent) != 0 { 0 } else { GetSystemMetricsForDpi(SM_CYFRAME, dpi as u32) };
-        let x = client.right - scale(RIGHT.load(Ordering::Relaxed)) - width;
+        let x = client.right - scale(frame.right.load(Ordering::Relaxed)) - width;
         SetWindowPos(button, HWND_TOP, x, top, width, (height - top).max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING);
     }
 }
@@ -168,8 +216,8 @@ fn place_button() {
 /// The top edge runs the window's width, as tall as a resize border, and goes away when
 /// maximised. Tauri's strip is hidden here every time: Tauri adds it again if the window
 /// is made resizable again, and it never shows a hidden one itself.
-fn place_edge() {
-    let parent = parent();
+fn place_edge(frame: &Frame) {
+    let parent = frame.parent();
     let tauri_class = wide(TAURI_EDGE_CLASS);
     // SAFETY: handles belonging to this app, or null; these calls fail harmlessly if one is gone.
     unsafe {
@@ -177,7 +225,7 @@ fn place_edge() {
         if !tauri.is_null() {
             ShowWindow(tauri, SW_HIDE);
         }
-        let edge = EDGE.load(Ordering::Relaxed) as HWND;
+        let edge = frame.edge.load(Ordering::Relaxed) as HWND;
         if edge.is_null() {
             return;
         }
@@ -210,15 +258,14 @@ unsafe fn edge_hit(edge: HWND, lparam: LPARAM) -> u32 {
     }
 }
 
-fn set_hover(hover: bool, pressed: bool) {
-    let was = (HOVER.swap(hover, Ordering::Relaxed), PRESSED.swap(pressed, Ordering::Relaxed));
+fn set_hover(frame: &Frame, hover: bool, pressed: bool) {
+    let was = (frame.hover.swap(hover, Ordering::Relaxed), frame.pressed.swap(pressed, Ordering::Relaxed));
     if was != (hover, pressed) {
-        tell_interface();
+        frame.tell_interface();
     }
 }
 
-fn toggle_maximize() {
-    let parent = parent();
+fn toggle_maximize(parent: HWND) {
     // SAFETY: posting to the app's own window; WM_SYSCOMMAND takes the usual route, so
     // the system's animation plays and the interface's other windows are told.
     unsafe {
@@ -227,10 +274,10 @@ fn toggle_maximize() {
     }
 }
 
-/// Opens the system menu at the pointer, or at the bar's corner if it came from the
-/// keyboard. Must run on the main thread.
-pub fn show_system_menu(from_keyboard: bool) {
-    let parent = parent();
+/// Opens the window's system menu at the pointer, or at the bar's corner if it came from
+/// the keyboard. Must run on the main thread.
+pub fn show_system_menu(hwnd: isize, from_keyboard: bool) {
+    let parent = hwnd as HWND;
     // SAFETY: the app's own window on its own thread. The menu belongs to the window
     // and isn't destroyed here.
     unsafe {
@@ -270,9 +317,9 @@ pub fn show_system_menu(from_keyboard: bool) {
 /// Windows places the snap layouts menu under the rectangle it's given here. Left alone
 /// it assumes a standard, shorter title bar, and the menu opens on top of the button.
 /// Reporting the real one, which runs to the bar's bottom, opens it clear of the button.
-unsafe fn report_button(lparam: LPARAM) {
+unsafe fn report_button(frame: &Frame, lparam: LPARAM) {
     const MAXIMIZE_BUTTON: usize = 3;
-    let button = BUTTON.load(Ordering::Relaxed) as HWND;
+    let button = frame.button.load(Ordering::Relaxed) as HWND;
     if button.is_null() || lparam == 0 {
         return;
     }
@@ -283,11 +330,14 @@ unsafe fn report_button(lparam: LPARAM) {
 }
 
 unsafe extern "system" fn button_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // The whole point: Windows now treats this as the window's maximise button.
+    if msg == WM_NCHITTEST {
+        return HTMAXBUTTON as LRESULT;
+    }
+    let Some(frame) = frame_of_child(hwnd) else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
     match msg {
-        // The whole point: Windows now treats this as the window's maximise button.
-        WM_NCHITTEST => HTMAXBUTTON as LRESULT,
         WM_NCMOUSEMOVE => {
-            if !TRACKING.swap(true, Ordering::Relaxed) {
+            if !frame.tracking.swap(true, Ordering::Relaxed) {
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE | TME_NONCLIENT,
@@ -296,31 +346,31 @@ unsafe extern "system" fn button_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 };
                 TrackMouseEvent(&mut track);
             }
-            set_hover(true, PRESSED.load(Ordering::Relaxed));
+            set_hover(&frame, true, frame.pressed.load(Ordering::Relaxed));
             // Left to run by default, so the system's handling of the button still happens.
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_NCMOUSELEAVE => {
-            TRACKING.store(false, Ordering::Relaxed);
-            set_hover(false, false);
+            frame.tracking.store(false, Ordering::Relaxed);
+            set_hover(&frame, false, false);
             0
         }
         // Handled here: by default these would act on this child, not on the app's window.
         WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
-            set_hover(true, true);
+            set_hover(&frame, true, true);
             0
         }
         WM_NCLBUTTONUP => {
-            let pressed = PRESSED.load(Ordering::Relaxed);
-            set_hover(true, false);
+            let pressed = frame.pressed.load(Ordering::Relaxed);
+            set_hover(&frame, true, false);
             if pressed {
-                toggle_maximize();
+                toggle_maximize(frame.parent());
             }
             0
         }
         WM_NCRBUTTONDOWN => 0,
         WM_NCRBUTTONUP => {
-            show_system_menu(false);
+            show_system_menu(frame.parent, false);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -335,11 +385,11 @@ unsafe extern "system" fn edge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         // so the system's own sizing loop runs as from a real frame (and a double-click on
         // the top edge stretches the window to the screen's height).
         WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
-            PostMessageW(parent(), msg, wparam, lparam);
+            PostMessageW(GetParent(hwnd), msg, wparam, lparam);
             0
         }
         WM_NCRBUTTONUP => {
-            show_system_menu(false);
+            show_system_menu(GetParent(hwnd) as isize, false);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -347,29 +397,27 @@ unsafe extern "system" fn edge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 }
 
 unsafe extern "system" fn parent_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
-    match msg {
-        WM_NCDESTROY => {
-            RemoveWindowSubclass(hwnd, Some(parent_proc), SUBCLASS_ID);
-            return DefSubclassProc(hwnd, msg, wparam, lparam);
-        }
-        WM_NCACTIVATE => {
-            // wparam says whether the window now looks active, which is what the bar shows.
-            if ACTIVE.swap(wparam != 0, Ordering::Relaxed) != (wparam != 0) {
-                tell_interface();
-            }
-        }
-        _ => {}
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(parent_proc), SUBCLASS_ID);
+        FRAMES.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f.parent != hwnd as isize);
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+    let watched = matches!(msg, WM_NCACTIVATE | WM_GETTITLEBARINFOEX | WM_SIZE | WM_DPICHANGED);
+    let Some(frame) = watched.then(|| frame_of(hwnd)).flatten() else { return DefSubclassProc(hwnd, msg, wparam, lparam) };
+    // wparam says whether the window now looks active, which is what the bar shows.
+    if msg == WM_NCACTIVATE && frame.active.swap(wparam != 0, Ordering::Relaxed) != (wparam != 0) {
+        frame.tell_interface();
     }
     let result = DefSubclassProc(hwnd, msg, wparam, lparam);
     if msg == WM_GETTITLEBARINFOEX {
-        report_button(lparam);
+        report_button(&frame, lparam);
     }
     if msg == WM_SIZE || msg == WM_DPICHANGED {
         if wparam != SIZE_MINIMIZED as WPARAM {
-            place_button();
+            place_button(&frame);
         }
         if msg == WM_SIZE {
-            tell_interface();
+            frame.tell_interface();
         }
     }
     result

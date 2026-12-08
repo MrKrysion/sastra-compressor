@@ -12,7 +12,9 @@ use tauri::{Emitter, Runtime, WebviewWindow};
 #[cfg(windows)]
 mod windows;
 
-/// The event the interface listens to for `FrameState`.
+/// The event the interface listens to for `FrameState`, sent to its own window alone: with
+/// more than one window, listen on the window (`getCurrentWindow().listen`), as a global
+/// `listen` hears every window's.
 pub const EVENT: &str = "frame";
 
 /// What the interface draws differently.
@@ -25,7 +27,8 @@ pub struct FrameState {
     pub pressed: bool,
 }
 
-/// Sets up the main window, once, at start. If this fails, the title bar still works: the
+/// Sets up a window, once, at start; each window keeps its own state, and its
+/// `FrameState` goes to that window alone. If this fails, the title bar still works: the
 /// interface's own button handles clicks, and only the snap layouts on hover are missing.
 /// It fails unless the app's manifest declares Windows 8 or later (`supportedOS`), as Windows
 /// only allows the layered child window it adds for apps that do; see the Compressor's
@@ -35,7 +38,7 @@ pub fn attach<R: Runtime>(window: &WebviewWindow<R>) {
     if let Ok(hwnd) = window.hwnd() {
         let window = window.clone();
         windows::attach(hwnd.0 as isize, Box::new(move |state| {
-            let _ = window.emit(EVENT, state);
+            let _ = window.emit_to(window.label(), EVENT, state);
         }));
     }
     #[cfg(not(windows))]
@@ -43,25 +46,33 @@ pub fn attach<R: Runtime>(window: &WebviewWindow<R>) {
 }
 
 /// How the window looks right now. `None` where the system draws the frame.
-pub fn state() -> Option<FrameState> {
+pub fn state<R: Runtime>(window: &WebviewWindow<R>) -> Option<FrameState> {
     #[cfg(windows)]
-    return Some(windows::state());
+    return window.hwnd().ok().map(|hwnd| windows::state(hwnd.0 as isize));
     #[cfg(not(windows))]
-    None
+    {
+        let _ = window;
+        None
+    }
 }
 
 /// Where the interface's maximise button is, in CSS pixels from the window's right edge.
-pub fn set_maximize_button(right: f64, width: f64, height: f64) {
+pub fn set_maximize_button<R: Runtime>(window: &WebviewWindow<R>, right: f64, width: f64, height: f64) {
     #[cfg(windows)]
-    windows::set_button(right, width, height);
+    if let Ok(hwnd) = window.hwnd() {
+        windows::set_button(hwnd.0 as isize, right, width, height);
+    }
     #[cfg(not(windows))]
-    let _ = (right, width, height);
+    let _ = (window, right, width, height);
 }
 
 /// Opens the window's system menu, as right-clicking a title bar or pressing Alt+Space does.
 pub fn system_menu<R: Runtime>(window: &WebviewWindow<R>, from_keyboard: bool) {
     #[cfg(windows)]
-    let _ = window.run_on_main_thread(move || windows::show_system_menu(from_keyboard));
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = hwnd.0 as isize;
+        let _ = window.run_on_main_thread(move || windows::show_system_menu(hwnd, from_keyboard));
+    }
     #[cfg(not(windows))]
     let _ = (window, from_keyboard);
 }
