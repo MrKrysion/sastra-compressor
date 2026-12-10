@@ -6,7 +6,7 @@
   <p>
     <sub>Sastra™ links:</sub>
     <br/>
-    <a href="https://github.com/MrKrysion/Sastra">Sastra™ Engine (GitHub)</a> •
+    <a href="https://github.com/nisakanet/sastra">Sastra™ Engine (GitHub)</a> •
     <a href="https://www.sastra.dev">Sastra™ website</a> •
     <a href="https://www.sastra.dev/docs">Sastra™ documentation</a> •
     <a href="https://www.sastra.dev/extras">Sastra™ extras</a>
@@ -17,7 +17,7 @@
 
 **Sastra™ Compressor** takes the headache out of preparing assets for the web.
 
-The [Sastra™ visual novel engine](https://github.com/MrKrysion/Sastra) runs in the browser, so large raw images and uncompressed audio mean long loading screens for players. Drop your images, audio, and video into Sastra™ Compressor and it turns them into small, web-friendly files, ready to go into your project's asset folders.
+The [Sastra™ visual novel engine](https://github.com/nisakanet/sastra) runs in the browser, so large raw images and uncompressed audio mean long loading screens for players. Drop your images, audio, and video into Sastra™ Compressor and it turns them into small, web-friendly files, ready to go into your project's asset folders.
 
 ### What it does
 
@@ -31,7 +31,7 @@ The [Sastra™ visual novel engine](https://github.com/MrKrysion/Sastra) runs in
 
 ## ⬇️ Download
 
-Get the latest version from [Releases](https://github.com/MrKrysion/Sastra-Compressor/releases): the **setup** file installs it, or the **portable** zip runs from any folder. Windows 10 and 11, 64-bit.
+Get the latest version from [Releases](https://github.com/nisakanet/sastra-compressor/releases): the **setup** file installs it, or the **portable** zip runs from any folder. Windows 10 and 11, 64-bit.
 
 ## 🛠️ Working on it
 
@@ -54,7 +54,7 @@ Then open http://localhost:1420.
 
 Also needs [Rust](https://rustup.rs) and the Visual Studio Build Tools with the "Desktop development with C++" workload ([Tauri's guide](https://tauri.app/start/prerequisites/)).
 
-1. Download `ffmpeg.exe`: open the latest run of the **app** workflow under [Actions](https://github.com/MrKrysion/Sastra-Compressor/actions), and download the `ffmpeg-windows` artifact. Or take it from a portable zip.
+1. Download `ffmpeg.exe`: open the latest run of the **app** workflow under [Actions](https://github.com/nisakanet/sastra-compressor/actions), and download the `ffmpeg-windows` artifact. Or take it from a portable zip.
 2. Save it as `src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe`.
 3. Run:
 

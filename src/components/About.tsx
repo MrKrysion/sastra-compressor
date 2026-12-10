@@ -4,7 +4,7 @@ import { backend } from '../lib/backend';
 import black from '../assets/wordmark-black.svg';
 import white from '../assets/wordmark-white.svg';
 
-const REPO = 'https://github.com/MrKrysion/Sastra-Compressor';
+const REPO = 'https://github.com/nisakanet/sastra-compressor';
 
 const CREDITS: [string, string, string][] = [
   ['FFmpeg', 'GNU LGPL 2.1 or later', 'https://ffmpeg.org'],
