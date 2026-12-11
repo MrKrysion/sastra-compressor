@@ -2,7 +2,7 @@
 name = "sastra-frame"
 version = "0.2.0"
 description = "The native side of a custom desktop title bar: snap layouts on the maximise button and the system menu. Shared by Sastra Compressor and Sastra Studio"
-authors = ["Ken “Krysion” Nisaka"]
+authors = ["Ken Nisaka"]
 license = "MIT"
 edition = "2021"
 rust-version = "1.80"

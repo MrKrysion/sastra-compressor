@@ -3,7 +3,7 @@
   "productName": "Sastra Compressor",
   "mainBinaryName": "SastraCompressor",
   "version": "3.0.1",
-  "identifier": "com.krysion.sastra.compressor",
+  "identifier": "net.nisaka.sastra.compressor",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -34,8 +34,8 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "Krysion",
-    "copyright": "© 2026 Ken “Krysion” Nisaka",
+    "publisher": "Nisaka",
+    "copyright": "© 2026 Ken Nisaka",
     "category": "Utility",
     "shortDescription": "Compresses images, audio, and video for the Sastra™ visual novel engine",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico", "icons/icon.png"],

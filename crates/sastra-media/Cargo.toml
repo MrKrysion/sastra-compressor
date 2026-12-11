@@ -2,7 +2,7 @@
 name = "sastra-media"
 version = "0.1.0"
 description = "Compresses images, sound, and video for Sastra games: the shared core of Sastra Compressor and Sastra Studio"
-authors = ["Ken “Krysion” Nisaka"]
+authors = ["Ken Nisaka"]
 license = "MIT"
 edition = "2021"
 rust-version = "1.80"

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Sastra™ Compressor is © 2026 Ken “Krysion” Nisaka and released under the MIT licence (see `LICENSE`). It includes the following software and fonts, each under its own licence.
+Sastra™ Compressor is © 2026 Ken Nisaka and released under the MIT licence (see `LICENSE`). It includes the following software and fonts, each under its own licence.
 
 ## Shipped as a separate program
 
@@ -34,4 +34,4 @@ The installer is made with NSIS (https://nsis.sourceforge.io), under the zlib/li
 
 ## Not under the MIT licence
 
-- **The Sastra™ name and logo** are trademarks, and the logo and wordmark files (`src/assets`, `src-tauri/icons`, `src-tauri/installer`) are © Ken “Krysion” Nisaka, all rights reserved. Forks need their own name and logo.
+- **The Sastra™ name and logo** are trademarks, and the logo and wordmark files (`src/assets`, `src-tauri/icons`, `src-tauri/installer`) are © Ken Nisaka, all rights reserved. Forks need their own name and logo.

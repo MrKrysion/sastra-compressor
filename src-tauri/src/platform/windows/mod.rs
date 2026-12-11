@@ -56,8 +56,8 @@ pub fn can_recycle(path: &Path) -> bool {
 
 const LOGO: &[u8] = include_bytes!("../../../icons/notification-logo.png");
 const BLANK: &[u8] = include_bytes!("../../../icons/notification-blank.png");
-/// The app's ID before it became com.krysion.sastra.compressor; only test copies used it.
-const OLD_ID: &str = "dev.sastra.compressor";
+/// The IDs the app had before net.nisaka.sastra.compressor; only test copies and early installs used them.
+const OLD_IDS: [&str; 2] = ["dev.sastra.compressor", "com.krysion.sastra.compressor"];
 
 fn data_dir(app_id: &str) -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(app_id))
@@ -70,12 +70,12 @@ pub fn setup(app: &tauri::App) {
 
 fn try_register(app_id: &str) -> std::io::Result<()> {
     let classes = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Classes", winreg::enums::KEY_ALL_ACCESS);
-    // Tidy up after the old ID: its registration and its folder of settings.
-    if app_id != OLD_ID {
+    // Tidy up after the old IDs: its registration and its folder of settings.
+    for old_id in OLD_IDS.into_iter().filter(|old| *old != app_id) {
         if let Ok(classes) = &classes {
-            let _ = classes.delete_subkey_all(format!(r"AppUserModelId\{OLD_ID}"));
+            let _ = classes.delete_subkey_all(format!(r"AppUserModelId\{old_id}"));
         }
-        if let Some(old) = data_dir(OLD_ID) {
+        if let Some(old) = data_dir(old_id) {
             let _ = std::fs::remove_dir_all(old);
         }
     }

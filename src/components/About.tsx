@@ -45,7 +45,7 @@ export function About({ onClose }: { onClose(): void }) {
               The bundled FFmpeg is free software under the GNU LGPL. Its source code and licences come with every{' '}
               <a href={REPO + '/releases'} onClick={(e) => { e.preventDefault(); open(REPO + '/releases'); }}>release</a>.
             </p>
-            <p>© 2026 Ken “Krysion” Nisaka</p>
+            <p>© 2026 Ken Nisaka</p>
           </div>
         </div>
         <div className="about-credits">
